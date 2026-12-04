@@ -1,0 +1,1387 @@
+```{r warning=FALSE, include=FALSE}
+
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(ggpubr)
+
+```
+
+# Set-up {.tabset .tabset-pills}
+
+## Analysis framework
+```{r warning=FALSE, include=T}
+
+# 54 scenarios, each evaluated using 1,000 PSA draws
+n_sim <- 1000L
+n_sets <- 54L
+iters <- n_sim * n_sets
+iter <- seq_len(iters)
+set.seed(0)
+
+set <- rep(seq_len(n_sets), each = n_sim)
+randm <- runif(n_sim)
+
+# One-way sensitivity-analysis blocks: sets 11–43
+var <- case_when(
+  set <= 10 ~ 0L,
+  set <= 21 ~ 1L,
+  set <= 32 ~ 2L,
+  set <= 43 ~ 3L,
+  TRUE ~ 4L
+)
+
+centile_grid <- c(0.01, seq(0.1, 0.9, by = 0.1), 0.99)
+cnt <- rep(0, iters)
+one_way <- set >= 11 & set <= 43
+cnt[one_way] <- centile_grid[(set[one_way] - 11L) %% 11L + 1L]
+
+# Absolute-risk sensitivity analysis, beginning at 0.001%
+risk <- ifelse(set >= 44, (set - 44) / 100, 0)
+risk[set == 44] <- 0.001 / 100
+
+DFrame1 <- data.frame(set, var, cnt, risk)
+
+
+```
+              
+              
+```{r warning=FALSE, include=T}
+
+centiles <- c(0.01, seq(0.1, 0.9, 0.1), 0.99)
+
+scenario <- data.frame(
+  set = seq_len(n_sets),
+  analysis = c(
+    "Base case",
+    rep("Fixed effects", 4),
+    rep("Surgery subgroup", 5),
+    rep("One-way PSA", 33),
+    rep("Risk threshold", 11)
+  ),
+  parameter = c(
+    "None",
+    "Baseline transfusion risk",
+    "TXA treatment effect",
+    "LOS difference",
+    "All fixed effects",
+    rep("Baseline transfusion risk", 5),
+    rep("Baseline log odds", 11),
+    rep("TXA log odds ratio", 11),
+    rep("LOS difference", 11),
+    rep("Baseline probability", 11)
+  ),
+  value = c(
+    "Random effects",
+    rep("Fixed effects", 4),
+    c("General", "Gynaecology", "Otolaryngology",
+      "Plastic", "Urology"),
+    rep(as.character(centiles), 3),
+    paste0(c(0.001, 1:10), "%")
+  )
+)
+
+knitr::kable(scenario)
+
+```
+
+## Model inputs
+```{r warning=FALSE, include=T}
+
+lambda <- 20000
+#Log odds
+lno_re_trnfs_mu <- -1.55
+lno_re_trnfs_se <- (-1.15 - -1.96)/3.92
+lno_fe_trnfs_mu <- -1.41
+lno_fe_trnfs_se <- (-1.26 - -1.55)/3.92
+lno_re_trnfs_mu_1 <- -1.95
+lno_re_trnfs_se_1 <- (-1.01 - -2.88)/3.92
+lno_re_trnfs_mu_2 <- -1.03
+lno_re_trnfs_se_2 <- (-0.36 - -1.70)/3.92
+lno_re_trnfs_mu_3 <- -4.50
+lno_re_trnfs_se_3 <- (-1.71 - -7.29)/3.92
+lno_re_trnfs_mu_4 <- -1.29
+lno_re_trnfs_se_4 <- (-0.35 - -2.24)/3.92
+lno_re_trnfs_mu_5 <- -2.02
+lno_re_trnfs_se_5 <- (-1.80 - -2.25)/3.92
+#Log odds ratio
+lnor_re_trnfs_mu <- -0.973
+lnor_re_trnfs_se <- (-0.524- -1.419)/3.92
+lnor_fe_trnfs_mu <- -0.742
+lnor_fe_trnfs_se <- (-0.489 - -0.994)/3.92
+#Length stay
+los_re_mu <- 0.3283
+los_re_se <- (0.6941 - 0.0375)/3.92
+los_fe_mu <- 0.5841
+los_fe_se <- (0.6587 - 0.5095)/3.92
+#Costs
+c_trnfs_mu <- 216.53
+c_ward_mu <- 345
+c_ward_se <- c_ward_mu*0.15
+c_txa <- 1.66
+#Utilities
+u_ward_mu <- 0.247
+u_ward_se <- 0.008
+
+wardshp <- c_ward_mu^2/c_ward_se^2
+wardscale <- c_ward_se^2/c_ward_mu
+
+```
+
+
+```{r warning=FALSE, include=T}
+#Surgery risk
+
+surgn <- 1:6
+surg <- c("Total", "General", "Gynaecology", "Otolaryngology", "Plastic", "Urology")
+logodds <- c(lno_re_trnfs_mu, lno_re_trnfs_mu_1, lno_re_trnfs_mu_2, lno_re_trnfs_mu_3, lno_re_trnfs_mu_4, lno_re_trnfs_mu_5) 
+logodds_se <- c(lno_re_trnfs_se, lno_re_trnfs_se_1, lno_re_trnfs_se_2, lno_re_trnfs_se_3, lno_re_trnfs_se_4, lno_re_trnfs_se_5) 
+prob <- round(plogis(logodds), 3)
+odds_L  <- qnorm(0.025, mean=logodds, sd=logodds_se)
+odds_U  <- qnorm(0.975, mean=logodds, sd=logodds_se)
+prob_L <- round((exp(odds_L))/(1+exp(odds_L)),3)
+prob_U <- round((exp(odds_U))/(1+exp(odds_U)),3)
+N <- c(22,1,10,1,1,9)
+surgrisk <- data.frame(surgn, surg, N, prob, prob_L, prob_U)
+
+surgrisk
+
+knitr::kable(surgrisk, digits = 3, caption = "Base case: excluding length of stay")  %>% 
+  kable_styling()
+
+```
+
+
+## Probabilistic sample: base case
+```{r warning=FALSE, include=T}
+
+
+lno_trnfs <- rnorm(n_sim, mean=lno_re_trnfs_mu, sd=lno_re_trnfs_se)
+lnor_trnfs <- rnorm(n_sim, mean=lnor_re_trnfs_mu, sd=lnor_re_trnfs_se)
+los <- rnorm(n_sim, mean=los_re_mu, sd=los_re_se)
+c_trnfs <- c_trnfs_mu
+c_ward <- rgamma(n=n_sim, shape=wardshp, scale=wardscale)
+u_ward <- rnorm(n=n_sim, mean=u_ward_mu, sd=u_ward_se)
+
+# Histograms used to inspect the distributions of sampled values
+hist(lno_trnfs, main = "Baseline log odds")
+hist(lnor_trnfs, main = "TXA log odds ratio")
+hist(los, main = "LOS difference")
+hist(c_ward, main = "Ward cost")
+hist(u_ward, main = "Utility")
+
+
+# Common random draws across scenarios: preserve the first 1,000 samples
+lno_trnfs <- rep(lno_trnfs, times = n_sets)
+lnor_trnfs <- rep(lnor_trnfs, times = n_sets)
+los <- rep(los, times = n_sets)
+c_ward <- rep(c_ward, times = n_sets)
+u_ward <- rep(u_ward, times = n_sets)
+randm <- rep(randm, times = n_sets)
+
+```
+
+
+```{r warning=FALSE, include=T}
+
+length(lno_trnfs)  # 54000
+length(c_ward)     # 54000
+length(randm)      # 54000
+
+```
+
+
+
+## Probabilistic sample: scenario analyses
+```{r warning=FALSE, include=T}
+
+# Function to identify iterations belonging to each scenario
+idx <- function(s) {
+  ((s - 1) * n_sim + 1):(s * n_sim)
+}
+
+# 1. Fixed-effects scenarios -----------------------------------
+
+# Set 2: baseline transfusion risk
+lno_trnfs[idx(2)] <- rnorm(
+  n_sim, mean = lno_fe_trnfs_mu, sd = lno_fe_trnfs_se
+)
+
+# Set 3: TXA treatment effect
+lnor_trnfs[idx(3)] <- rnorm(
+  n_sim, mean = lnor_fe_trnfs_mu, sd = lnor_fe_trnfs_se
+)
+
+# Set 4: length of stay
+los[idx(4)] <- rnorm(
+  n_sim, mean = los_fe_mu, sd = los_fe_se
+)
+
+# Set 5: all fixed effects
+lno_trnfs[idx(5)] <- lno_trnfs[idx(2)]
+lnor_trnfs[idx(5)] <- lnor_trnfs[idx(3)]
+los[idx(5)] <- los[idx(4)]
+
+
+# 2. Surgery-specific scenarios --------------------------------
+
+surg_mu <- c(
+  lno_re_trnfs_mu_1,
+  lno_re_trnfs_mu_2,
+  lno_re_trnfs_mu_3,
+  lno_re_trnfs_mu_4,
+  lno_re_trnfs_mu_5
+)
+
+surg_se <- c(
+  lno_re_trnfs_se_1,
+  lno_re_trnfs_se_2,
+  lno_re_trnfs_se_3,
+  lno_re_trnfs_se_4,
+  lno_re_trnfs_se_5
+)
+
+# Optional adjustment to otolaryngology sampling distribution
+adjust_oto <- FALSE
+
+for (j in seq_along(surg_mu)) {
+
+  sampling_mu <- surg_mu[j]
+
+  if (adjust_oto && j == 3L) {
+    sampling_mu <- sampling_mu - 0.5 * surg_se[j]^2
+  }
+
+  lno_trnfs[idx(j + 5)] <- qnorm(
+    randm[idx(1)],
+    mean = sampling_mu,
+    sd = surg_se[j]
+  )
+}
+
+
+# 3. One-way probabilistic sensitivity analyses ----------------
+
+# Sets 11-21: baseline transfusion log odds
+i <- var == 1
+lno_trnfs[i] <- qnorm(
+  cnt[i], mean = lno_re_trnfs_mu, sd = lno_re_trnfs_se
+)
+
+# Sets 22-32: TXA treatment log odds ratio
+i <- var == 2
+lnor_trnfs[i] <- qnorm(
+  cnt[i], mean = lnor_re_trnfs_mu, sd = lnor_re_trnfs_se
+)
+
+# Sets 33-43: length of stay
+i <- var == 3
+los[i] <- qnorm(
+  cnt[i], mean = los_re_mu, sd = los_re_se
+)
+
+
+# 4. Baseline-risk threshold analysis --------------------------
+
+# Sets 44-54: baseline probability of transfusion
+i <- var == 4
+lno_trnfs[i] <- qlogis(risk[i])
+
+
+
+
+```
+
+# Model calculations 
+
+```{r warning=FALSE, include=F}
+
+## Model calculations by iteration
+
+# Transfusions
+
+trnfs_sc <- plogis(lno_trnfs)
+trnfs_txa <- plogis(lno_trnfs + lnor_trnfs)
+trnfs_inc <- trnfs_sc - trnfs_txa
+
+# Length of stay
+
+los_sc_i <- rep(0, length(los))
+los_sc_ii <- los
+los_txa <- rep(0, length(los))
+
+los_inc_i <- los_sc_i - los_txa
+los_inc_ii <- los_sc_ii - los_txa
+
+# Costs & QALYs (standard)
+
+cost_intv_sc <- 0
+cost_trnfs_sc <- trnfs_sc*c_trnfs
+cost_los_sc_i <- los_sc_i*c_ward
+cost_los_sc_ii <- los_sc_ii*c_ward
+tot_cost_sc_i <- cost_intv_sc+cost_trnfs_sc+cost_los_sc_i
+tot_cost_sc_ii <- cost_intv_sc+cost_trnfs_sc+cost_los_sc_ii
+
+# Costs & QALYs (TXA)
+
+qalY_sc_i <- 0 * los
+qalY_sc_ii <- 0 * los
+
+cost_intv_txa <- c_txa
+cost_trnfs_txa <- trnfs_txa * c_trnfs
+cost_trnfs_inc <- cost_trnfs_txa - cost_trnfs_sc
+
+cost_los_txa <- los_txa * c_ward
+
+tot_cost_txa_i <- cost_intv_txa + cost_trnfs_txa
+tot_cost_txa_ii <- tot_cost_txa_i + cost_los_txa
+
+qalY_txa_i <- 0 * los
+qalY_txa_ii <- los / 365.25 * u_ward
+
+# Incremental costs and QALYs (TXA minus standard care)
+
+inc_cost_los_i <- cost_los_txa - cost_los_sc_i
+inc_cost_los_ii <- cost_los_txa - cost_los_sc_ii
+
+inc_cost_i <- tot_cost_txa_i - tot_cost_sc_i
+inc_cost_ii <- tot_cost_txa_ii - tot_cost_sc_ii
+
+inc_qaly_i <- qalY_txa_i - qalY_sc_i
+inc_qaly_ii <- qalY_txa_ii - qalY_sc_ii
+
+# Net monetary benefit and cost-effectiveness
+
+netben_i <- inc_qaly_i * lambda - inc_cost_i
+netben_ii <- inc_qaly_ii * lambda - inc_cost_ii
+
+ce_i <- as.integer(netben_i > 0)
+ce_ii <- as.integer(netben_ii > 0)
+
+```
+
+# Base-case analysis {.tabset .tabset-pills}
+
+```{r warning=FALSE, include=F}
+
+## Base-case averages
+
+# Helper: mean across base-case PSA iterations
+base_mean <- function(x) {
+  mean(x[idx(1)], na.rm = TRUE)
+}
+
+# Transfusion outcomes
+avg_trnfs_sc <- base_mean(trnfs_sc)
+avg_trnfs_txa <- base_mean(trnfs_txa)
+avg_trnfs_inc <- base_mean(trnfs_inc)
+
+# Length of stay
+avg_los_sc_i <- base_mean(los_sc_i)
+avg_los_sc_ii <- base_mean(los_sc_ii)
+avg_los_txa_i <- base_mean(los_txa)
+avg_los_txa_ii <- base_mean(los_txa)
+avg_los_inc_i <- base_mean(los_inc_i)
+avg_los_inc_ii <- base_mean(los_inc_ii)
+
+# Transfusion costs
+avg_cost_trnfs_sc <- base_mean(cost_trnfs_sc)
+avg_cost_trnfs_txa <- base_mean(cost_trnfs_txa)
+avg_cost_trnfs_inc <- base_mean(cost_trnfs_inc)
+
+# Length-of-stay costs
+avg_cost_los_sc_i <- base_mean(cost_los_sc_i)
+avg_cost_los_sc_ii <- base_mean(cost_los_sc_ii)
+avg_cost_los_txa_i <- base_mean(cost_los_txa)
+avg_cost_los_txa_ii <- base_mean(cost_los_txa)
+
+# Corrected: incremental LOS costs (TXA minus standard care)
+avg_cost_los_inc_i <- base_mean(inc_cost_los_i)
+avg_cost_los_inc_ii <- base_mean(inc_cost_los_ii)
+
+# Total costs
+avg_tot_cost_sc_i <- base_mean(tot_cost_sc_i)
+avg_tot_cost_sc_ii <- base_mean(tot_cost_sc_ii)
+avg_tot_cost_txa_i <- base_mean(tot_cost_txa_i)
+avg_tot_cost_txa_ii <- base_mean(tot_cost_txa_ii)
+
+# Incremental total costs
+avg_inc_cost_i <- base_mean(inc_cost_i)
+avg_inc_cost_ii <- base_mean(inc_cost_ii)
+
+# QALYs
+avg_tot_qaly_sc_i <- base_mean(qalY_sc_i)
+avg_tot_qaly_sc_ii <- base_mean(qalY_sc_ii)
+avg_tot_qaly_txa_i <- base_mean(qalY_txa_i)
+avg_tot_qaly_txa_ii <- base_mean(qalY_txa_ii)
+
+# Incremental QALYs
+avg_inc_qaly_i <- base_mean(inc_qaly_i)
+avg_inc_qaly_ii <- base_mean(inc_qaly_ii)
+
+# Net monetary benefit
+avg_netben_i <- avg_inc_qaly_i * lambda - avg_inc_cost_i
+avg_netben_ii <- avg_inc_qaly_ii * lambda - avg_inc_cost_ii
+
+# Probability of cost-effectiveness
+p_ce_i <- base_mean(ce_i)
+p_ce_ii <- base_mean(ce_ii)
+
+```
+
+```{r warning=FALSE, include=T}
+avg_inc_cost_ii
+avg_cost_los_inc_ii
+avg_netben_ii
+p_ce_ii
+
+```
+
+
+```{r warning=FALSE, include=F}
+
+# Incremental 95% probabilistic uncertainty intervals: base case
+
+base_ci95 <- function(x) {
+  quantile(x[idx(1)], probs = c(0.025, 0.975), na.rm = TRUE)
+}
+
+inc_trnfs_ci <- base_ci95(trnfs_inc)
+inc_los_ci <- base_ci95(los_inc_ii)
+inc_qaly_ci <- base_ci95(inc_qaly_ii)
+
+cost_trnfs_inc_ci <- base_ci95(cost_trnfs_inc)
+inc_cost_los_sc_ci <- base_ci95(inc_cost_los_ii)
+inc_cost_ci <- base_ci95(inc_cost_ii)
+inc_nmb_ci <- base_ci95(netben_ii)
+
+```
+
+
+
+```{r warning=FALSE, include=F}
+
+## Base-case results by arm
+
+# Common row names
+result_rows <- c(
+  "Transfusions",
+  "Length of stay",
+  "QALY",
+  "Intervention cost",
+  "Transfusion cost",
+  "LOS cost",
+  "Total Cost",
+  "Net benefit",
+  "pCE"
+)
+
+# 1. LOS excluded --------------------------------------------
+
+sc <- c(
+  avg_trnfs_sc,
+  avg_los_sc_i,
+  avg_tot_qaly_sc_i,
+  cost_intv_sc,
+  avg_cost_trnfs_sc,
+  avg_cost_los_sc_i,
+  avg_tot_cost_sc_i,
+  0,
+  0
+)
+
+txa <- c(
+  avg_trnfs_txa,
+  avg_los_txa_i,
+  avg_tot_qaly_txa_i,
+  cost_intv_txa,
+  avg_cost_trnfs_txa,
+  avg_cost_los_txa_i,
+  avg_tot_cost_txa_i,
+  0,
+  0
+)
+
+inc <- c(
+  avg_trnfs_inc,
+  avg_los_inc_i,
+  avg_inc_qaly_i,
+  cost_intv_txa - cost_intv_sc,
+  avg_cost_trnfs_inc,
+  avg_cost_los_inc_i,
+  avg_inc_cost_i,
+  avg_netben_i,
+  p_ce_i
+)
+
+Base_i <- data.frame(
+  Standard = sc,
+  TXA = txa,
+  Incremental = inc,
+  row.names = result_rows
+)
+
+
+# 2. LOS included --------------------------------------------
+
+sc <- c(
+  avg_trnfs_sc,
+  avg_los_sc_ii,
+  avg_tot_qaly_sc_ii,
+  cost_intv_sc,
+  avg_cost_trnfs_sc,
+  avg_cost_los_sc_ii,
+  avg_tot_cost_sc_ii,
+  0,
+  0
+)
+
+txa <- c(
+  avg_trnfs_txa,
+  avg_los_txa_ii,
+  avg_tot_qaly_txa_ii,
+  cost_intv_txa,
+  avg_cost_trnfs_txa,
+  avg_cost_los_txa_ii,
+  avg_tot_cost_txa_ii,
+  0,
+  0
+)
+
+inc <- c(
+  avg_trnfs_inc,
+  avg_los_inc_ii,
+  avg_inc_qaly_ii,
+  cost_intv_txa - cost_intv_sc,
+  avg_cost_trnfs_inc,
+  avg_cost_los_inc_ii,
+  avg_inc_cost_ii,
+  avg_netben_ii,
+  p_ce_ii
+)
+
+Base_ii <- data.frame(
+  Standard = sc,
+  TXA = txa,
+  Incremental = inc,
+  row.names = result_rows
+)
+
+
+# 3. Incremental results with 95% uncertainty intervals ------
+
+Inc_table_ii <- data.frame(
+  Outcome = result_rows,
+
+  Mean = c(
+    avg_trnfs_inc,
+    avg_los_inc_ii,
+    avg_inc_qaly_ii,
+    cost_intv_txa - cost_intv_sc,
+    avg_cost_trnfs_inc,
+    avg_cost_los_inc_ii,
+    avg_inc_cost_ii,
+    avg_netben_ii,
+    p_ce_ii
+  ),
+
+  LCI = c(
+    inc_trnfs_ci[1],
+    inc_los_ci[1],
+    inc_qaly_ci[1],
+    NA,
+    cost_trnfs_inc_ci[1],
+    inc_cost_los_sc_ci[1],
+    inc_cost_ci[1],
+    inc_nmb_ci[1],
+    NA
+  ),
+
+  UCI = c(
+    inc_trnfs_ci[2],
+    inc_los_ci[2],
+    inc_qaly_ci[2],
+    NA,
+    cost_trnfs_inc_ci[2],
+    inc_cost_los_sc_ci[2],
+    inc_cost_ci[2],
+    inc_nmb_ci[2],
+    NA
+  )
+)
+
+```
+
+
+## Base-case results by arm: LOS excluded
+```{r warning=FALSE, include=T}
+
+knitr::kable(
+  Base_i,
+  digits = 3,
+  caption = "Base case: excluding length of stay"
+) %>%
+  kable_styling()
+
+```
+
+
+
+
+
+## Base-case results by arm: LOS included
+```{r warning=FALSE, include=T}
+
+knitr::kable(
+  Base_ii,
+  digits = 3,
+  caption = "Base case: including length of stay"
+) %>%
+  kable_styling()
+
+knitr::kable(
+  Inc_table_ii,
+  digits = 3,
+  caption = "Incremental results: including length of stay (95% uncertainty intervals)"
+) %>%
+  kable_styling()
+
+```
+
+## Cost-effectiveness plane
+
+```{r warning=FALSE, include=F}
+
+# Cost-effectiveness plane: data preparation
+
+# Base case (set 1)
+PLANE <- data.frame(
+  plane_cost_i = inc_cost_i[idx(1)],
+  plane_qaly_i = inc_qaly_i[idx(1)],
+  plane_cost_ii = inc_cost_ii[idx(1)],
+  plane_qaly_ii = inc_qaly_ii[idx(1)]
+)
+
+# Otolaryngology scenario (set 8)
+PLANE_O <- data.frame(
+  plane_cost_oto_i = inc_cost_i[idx(8)],
+  plane_qaly_oto_i = inc_qaly_i[idx(8)],
+  plane_cost_oto_ii = inc_cost_ii[idx(8)],
+  plane_qaly_oto_ii = inc_qaly_ii[idx(8)]
+)
+
+# Probability that TXA is cost-saving in otolaryngology
+plane_oto_ce_i <- as.integer(PLANE_O$plane_cost_oto_i < 0)
+
+
+
+```
+
+```{r warning=FALSE, include=T}
+
+# Cost-effectiveness plane plotting function
+ce_plane <- function(data, qaly, cost, title) {
+  ggplot(data, aes(x = .data[[qaly]], y = .data[[cost]])) +
+    geom_point(size = 0.5, colour = "darkslategrey") +
+    geom_hline(yintercept = 0, colour = "black") +
+    geom_vline(xintercept = 0, colour = "black") +
+    theme_bw() +
+    labs(
+      title = title,
+      x = "Incremental QALYs",
+      y = "Incremental cost (£)"
+    )
+}
+
+# Base case
+ce_plane(PLANE, "plane_qaly_i", "plane_cost_i",
+         "Base case: LOS excluded")
+
+ce_plane(PLANE, "plane_qaly_ii", "plane_cost_ii",
+         "Base case: LOS included")
+
+# Otolaryngology scenario
+ce_plane(PLANE_O, "plane_qaly_oto_i", "plane_cost_oto_i",
+         "Otolaryngology: LOS excluded")
+
+ce_plane(PLANE_O, "plane_qaly_oto_ii", "plane_cost_oto_ii",
+         "Otolaryngology: LOS included")
+
+
+```
+
+```{r warning=FALSE, include=T}
+
+mean(plane_oto_ce_i)
+```
+
+
+# Scenario analyses {.tabset .tabset-pills}
+
+```{r warning=FALSE, include=FALSE}
+# Combine simulated outcomes for the first ten scenario sets.
+Sets <- data.frame(
+  Set = set,
+  TransfusionsSC = trnfs_sc,
+  TransfusionsTXA = trnfs_txa,
+  TransfusionsINC = trnfs_inc,
+  TransfusionCostSC = cost_trnfs_sc,
+  TransfusionCostTXA = cost_trnfs_txa,
+  TransfusionCostINC = cost_trnfs_inc,
+  LosCostSCi = cost_los_sc_i,
+  LosCostSCii = cost_los_sc_ii,
+  LosCostTXA = cost_los_txa,
+  LosCostINCi = inc_cost_los_i,
+  LosCostINCii = inc_cost_los_ii,
+  TotCostSCi = tot_cost_sc_i,
+  TotCostSCii = tot_cost_sc_ii,
+  TotCostTXAi = tot_cost_txa_i,
+  TotCostTXAii = tot_cost_txa_ii,
+  IncTotCosti = inc_cost_i,
+  IncTotCostii = inc_cost_ii,
+  NMBi = netben_i,
+  pCEi = ce_i,
+  NMBii = netben_ii,
+  pCEii = ce_ii
+)
+Scen <- dplyr::filter(Sets, Set <= 10)
+
+scenario_names <- c(
+  "Base case", "Transfusion risk FE", "Transfusion TXA FE",
+  "LOS FE", "All fixed effects", "General surgery",
+  "Gynaecology", "Otolaryngology", "Plastic surgery", "Urology"
+)
+
+# Same calculations for LOS excluded (i) and LOS included (ii).
+summarise_scenarios <- function(data, include_los = FALSE) {
+  suffix <- if (include_los) "ii" else "i"
+  los_sc <- paste0("LosCostSC", suffix)
+  los_inc <- paste0("LosCostINC", suffix)
+  total_sc <- paste0("TotCostSC", suffix)
+  total_txa <- paste0("TotCostTXA", suffix)
+  total_inc <- paste0("IncTotCost", suffix)
+  nmb <- paste0("NMB", suffix)
+  pce <- paste0("pCE", suffix)
+
+  data %>%
+    group_by(Set) %>%
+    summarise(
+      TrnsfSC = mean(TransfusionsSC),
+      TrnsfTXA = mean(TransfusionsTXA),
+      IncTrnsf = mean(TransfusionsINC),
+      TrnsfCostSC = mean(TransfusionCostSC),
+      TrnsfCostTXA = mean(TransfusionCostTXA),
+      IncTrnsfCost = mean(TransfusionCostINC),
+      LosSC = mean(.data[[los_sc]]),
+      LosTXA = mean(LosCostTXA),
+      LosInc = mean(.data[[los_inc]]),
+      TotCostSC = mean(.data[[total_sc]]),
+      TotCostTXA = mean(.data[[total_txa]]),
+      IncTotCost = mean(.data[[total_inc]]),
+      NMB = mean(.data[[nmb]]),
+      ProbCE = mean(.data[[pce]]),
+      L_trnfs_inc = unname(quantile(TransfusionsINC, .025)),
+      U_trnfs_inc = unname(quantile(TransfusionsINC, .975)),
+      L_trnfs_c_inc = unname(quantile(TransfusionCostINC, .025)),
+      U_trnfs_c_inc = unname(quantile(TransfusionCostINC, .975)),
+      L_los_cost_inc = unname(quantile(.data[[los_inc]], .025)),
+      U_los_cost_inc = unname(quantile(.data[[los_inc]], .975)),
+      L_tot_cost_inc = unname(quantile(.data[[total_inc]], .025)),
+      U_tot_cost_inc = unname(quantile(.data[[total_inc]], .975)),
+      .groups = "drop"
+    ) %>%
+    mutate(Scenario = scenario_names[Set])
+}
+
+SummSCEN_i <- summarise_scenarios(Scen, include_los = FALSE)
+SummSCEN_ii <- summarise_scenarios(Scen, include_los = TRUE)
+
+# Format each scenario as four arm/result rows plus a separator row.
+fmt <- function(x, digits = 3) sprintf(paste0("%.", digits, "f"), x)
+fmt_ci <- function(x, lo, hi, digits = 3) {
+  paste0(fmt(x, digits), " (", fmt(lo, digits), ", ", fmt(hi, digits), ")")
+}
+
+format_scenario_table <- function(summary, total_name) {
+  rows <- lapply(seq_len(nrow(summary)), function(k) {
+    x <- summary[k, ]
+    tibble(
+      Arm = c(x$Scenario, "Standard", "TXA", "Incremental", "Net benefit / pCE"),
+      Transfusions = c(NA_character_, fmt(x$TrnsfSC, 3),
+        fmt(x$TrnsfTXA, 3), fmt_ci(x$IncTrnsf, x$L_trnfs_inc, x$U_trnfs_inc, 3), NA_character_),
+      `Transfusion Cost` = c(NA_character_, fmt(x$TrnsfCostSC),
+        fmt(x$TrnsfCostTXA), fmt_ci(x$IncTrnsfCost, x$L_trnfs_c_inc, x$U_trnfs_c_inc), NA_character_),
+      `LOS Cost` = c(NA_character_, fmt(x$LosSC), fmt(x$LosTXA),
+        fmt_ci(x$LosInc, x$L_los_cost_inc, x$U_los_cost_inc), NA_character_),
+      Total = c(NA_character_, fmt(x$TotCostSC), fmt(x$TotCostTXA),
+        fmt_ci(x$IncTotCost, x$L_tot_cost_inc, x$U_tot_cost_inc),
+        paste0(fmt(x$NMB), " (", fmt(x$ProbCE, 3), ")"))
+    )
+  })
+  out <- dplyr::bind_rows(rows)
+  names(out)[names(out) == "Total"] <- total_name
+  out
+}
+
+SummSCEN_tbl_i <- format_scenario_table(SummSCEN_i, "ExLOS")
+SummSCEN_tbl_ii <- format_scenario_table(SummSCEN_ii, "Total")
+
+# Both total-cost specifications side by side.
+SummSCEN_tbl <- dplyr::bind_cols(
+  SummSCEN_tbl_ii,
+  SummSCEN_tbl_i["ExLOS"]
+)
+SummSCEN_tbl_FE <- SummSCEN_tbl[1:25, ]
+SummSCEN_tbl_ST <- SummSCEN_tbl[26:50, ]
+```
+
+
+```{r warning=FALSE, include=FALSE}
+
+# Supplementary scenario: adjusted otolaryngology PSA
+# Retain common random numbers and all other parameter draws
+
+oto_idx <- idx(8)
+
+oto_mu_adj <- surg_mu[3] - 0.5 * surg_se[3]^2
+
+oto_lno_adj <- qnorm(
+  randm[idx(1)],
+  mean = oto_mu_adj,
+  sd = surg_se[3]
+)
+
+# Copy the original otolaryngology scenario
+OtoAdj <- Scen[Scen$Set == 8, ]
+
+# Recalculate transfusion outcomes
+OtoAdj$TransfusionsSC <- plogis(oto_lno_adj)
+
+OtoAdj$TransfusionsTXA <- plogis(
+  oto_lno_adj + lnor_trnfs[oto_idx]
+)
+
+OtoAdj$TransfusionsINC <-
+  OtoAdj$TransfusionsSC - OtoAdj$TransfusionsTXA
+
+# Recalculate transfusion costs
+OtoAdj$TransfusionCostSC <-
+  OtoAdj$TransfusionsSC * c_trnfs
+
+OtoAdj$TransfusionCostTXA <-
+  OtoAdj$TransfusionsTXA * c_trnfs
+
+OtoAdj$TransfusionCostINC <-
+  OtoAdj$TransfusionCostTXA - OtoAdj$TransfusionCostSC
+
+# Recalculate total costs: LOS excluded
+OtoAdj$TotCostSCi <-
+  cost_intv_sc + OtoAdj$TransfusionCostSC + OtoAdj$LosCostSCi
+
+OtoAdj$TotCostTXAi <-
+  cost_intv_txa + OtoAdj$TransfusionCostTXA + OtoAdj$LosCostTXA
+
+# Recalculate total costs: LOS included
+OtoAdj$TotCostSCii <-
+  cost_intv_sc + OtoAdj$TransfusionCostSC + OtoAdj$LosCostSCii
+
+OtoAdj$TotCostTXAii <-
+  cost_intv_txa + OtoAdj$TransfusionCostTXA + OtoAdj$LosCostTXA
+
+# Incremental costs
+OtoAdj$IncTotCosti <-
+  OtoAdj$TotCostTXAi - OtoAdj$TotCostSCi
+
+OtoAdj$IncTotCostii <-
+  OtoAdj$TotCostTXAii - OtoAdj$TotCostSCii
+
+# Net monetary benefit
+# Incremental QALYs remain unchanged
+
+OtoAdj$NMBi <-
+  lambda * inc_qaly_i[oto_idx] - OtoAdj$IncTotCosti
+
+OtoAdj$NMBii <-
+  lambda * inc_qaly_ii[oto_idx] - OtoAdj$IncTotCostii
+
+# Iteration-specific cost-effectiveness
+OtoAdj$pCEi <- as.integer(OtoAdj$NMBi > 0)
+OtoAdj$pCEii <- as.integer(OtoAdj$NMBii > 0)
+
+# Summarise using the existing scenario functions
+SummOTO_adj_i <- summarise_scenarios(
+  OtoAdj, include_los = FALSE
+)
+
+SummOTO_adj_ii <- summarise_scenarios(
+  OtoAdj, include_los = TRUE
+)
+
+# Distinguish supplementary analysis from original scenario
+SummOTO_adj_i$Scenario <- "Otolaryngology (adjusted PSA)"
+SummOTO_adj_ii$Scenario <- "Otolaryngology (adjusted PSA)"
+
+# Format using the existing table functions
+SummOTO_tbl_i <- format_scenario_table(
+  SummOTO_adj_i, "ExLOS"
+)
+
+SummOTO_tbl_ii <- format_scenario_table(
+  SummOTO_adj_ii, "Total"
+)
+
+SummOTO_tbl <- dplyr::bind_cols(
+  SummOTO_tbl_ii,
+  SummOTO_tbl_i["ExLOS"]
+)
+
+# Insert adjusted scenario immediately after otolaryngology
+SummSCEN_tbl_ST <- dplyr::bind_rows(
+  SummSCEN_tbl_ST[1:15, ],
+  SummOTO_tbl,
+  SummSCEN_tbl_ST[16:25, ]
+)
+
+```
+
+
+
+
+
+## Scenario analysis results
+
+```{r warning=FALSE, include=TRUE}
+knitr::kable(SummSCEN_tbl_FE, caption = "Scenario analyses - fixed effects") %>%
+  kable_styling()
+
+knitr::kable(SummSCEN_tbl_ST, caption = "Scenario analyses - surgery types") %>%
+  kable_styling()
+```
+
+
+## Otolaryngology: alternative PSA sampling
+
+```{r warning=FALSE, include=TRUE}
+
+# Extract otolaryngology scenario (set 8)
+oto_idx <- idx(8)
+
+# Adjustment to mean log odds
+oto_shift <- -0.5 * surg_se[3]^2
+
+# Function to evaluate alternative sampling assumptions
+evaluate_oto <- function(adjust = FALSE) {
+
+  sampling_mu <- surg_mu[3]
+
+  if (adjust) {
+    sampling_mu <- sampling_mu + oto_shift
+  }
+
+  # Baseline log odds using common random numbers
+  oto_lno <- qnorm(
+    randm[idx(1)],
+    mean = sampling_mu,
+    sd = surg_se[3]
+  )
+
+  # Transfusion probabilities
+  oto_trnfs_sc <- plogis(oto_lno)
+  oto_trnfs_txa <- plogis(
+    oto_lno + lnor_trnfs[oto_idx]
+  )
+
+  oto_trnfs_inc <- oto_trnfs_sc - oto_trnfs_txa
+
+  # Incremental transfusion costs
+  oto_cost_trnfs_inc <- -oto_trnfs_inc * c_trnfs
+
+  # Incremental total costs: LOS excluded and included
+  oto_cost_i <- c_txa + oto_cost_trnfs_inc
+  oto_cost_ii <- oto_cost_i + inc_cost_los_ii[oto_idx]
+
+  # Incremental QALYs
+  oto_qaly_i <- inc_qaly_i[oto_idx]
+  oto_qaly_ii <- inc_qaly_ii[oto_idx]
+
+  # Net monetary benefit
+  oto_nmb_i <- lambda * oto_qaly_i - oto_cost_i
+  oto_nmb_ii <- lambda * oto_qaly_ii - oto_cost_ii
+
+  # Summary results
+  c(
+    sampling_mu,
+    mean(oto_trnfs_sc) * 100,
+    mean(oto_trnfs_txa) * 100,
+    mean(oto_trnfs_inc),
+    mean(oto_cost_trnfs_inc),
+    mean(oto_cost_i),
+    mean(oto_nmb_i),
+    mean(oto_nmb_i > 0),
+    mean(oto_cost_ii),
+    mean(oto_qaly_ii),
+    mean(oto_nmb_ii),
+    mean(oto_nmb_ii > 0)
+  )
+}
+
+# Compare unadjusted and adjusted sampling
+oto_comparison <- data.frame(
+  Outcome = c(
+    "Mean log odds used for sampling",
+    "Baseline transfusion risk (%)",
+    "TXA transfusion risk (%)",
+    "Transfusions avoided",
+    "Incremental transfusion cost",
+    "Incremental cost (LOS excluded)",
+    "NMB (LOS excluded)",
+    "pCE (LOS excluded)",
+    "Incremental cost (LOS included)",
+    "Incremental QALYs (LOS included)",
+    "NMB (LOS included)",
+    "pCE (LOS included)"
+  ),
+  Unadjusted = evaluate_oto(adjust = FALSE),
+  Adjusted = evaluate_oto(adjust = TRUE)
+)
+
+knitr::kable(
+  oto_comparison,
+  digits = 4,
+  caption = "Otolaryngology: impact of alternative PSA sampling"
+) %>%
+  kable_styling()
+
+```
+
+
+
+
+
+# Probabilistic analyses {.tabset .tabset-pills}
+
+```{r warning=FALSE, include=F}
+
+POWSA <- data.frame(iter, var, cnt, lno_trnfs, trnfs_sc, lnor_trnfs, los, netben_i, netben_ii)
+colnames(POWSA) <- c("iter", "var", "centile", "LnOddsTrnfs", "TranfusionRisk", "Log odds TXA", "LOS", "NMBi", "NMBii")
+POWSA$variable <- ifelse(POWSA$var==1,"ln odds transfusion","")
+POWSA$variable <- ifelse(POWSA$var==2,"ln odds ratio txa transfusion",POWSA$variable)
+POWSA$variable <- ifelse(POWSA$var==3,"length of stay",POWSA$variable)
+POWSA$variable <- ifelse(POWSA$var==4,"risk",POWSA$variable)
+   
+
+SummPOWSA <- POWSA %>%
+  group_by(variable, centile) %>%
+  summarise(NMBxLOS = mean(NMBi),
+    NMBwLOS = mean(NMBii))
+
+SummPOWSA <- subset(SummPOWSA, centile > 0)
+SummPOWSA <- SummPOWSA[!(SummPOWSA$variable %in% "risk"),]
+
+SummRISK <- POWSA %>%
+  group_by(variable, TranfusionRisk) %>%
+  summarise(
+    LnOdds = mean(LnOddsTrnfs),
+    NMBxLOS = mean(NMBi),
+    NMBwLOS = mean(NMBii))
+
+SummRISK <- subset(SummRISK, variable == "risk")
+
+
+q <- -3000:0
+q <- q/1000
+lnoddscdf <- pnorm(q, lno_re_trnfs_mu, lno_re_trnfs_se)
+lnodds.cdf <- data.frame(q,lnoddscdf)
+
+q <- -2000:0
+q <- q/1000
+lnorcdf <- pnorm(q, lnor_re_trnfs_mu, lnor_re_trnfs_se)
+lnor.cdf <- data.frame(q,lnorcdf)
+
+q <- -250:1000
+q <- q/1000
+loscdf <- pnorm(q, los_re_mu, los_re_se)
+los.cdf <- data.frame(q,loscdf)
+
+```
+
+## Cumulative distribution functions
+
+```{r warning=FALSE, include=T}
+
+ggplot(lnodds.cdf, aes(x = q, y = lnoddscdf))+
+ geom_line() + 
+ geom_point(size=0.5)+
+ aes(ymin=0)+
+  theme_bw()+
+  ggtitle("CDF log odds transfusion")+
+    xlab('Log odds') +
+    ylab('Cumulative probability')
+
+ggplot(lnor.cdf, aes(x = q, y = lnorcdf))+
+ geom_line() + 
+ geom_point(size=0.5)+
+ aes(ymin=0)+
+  theme_bw()+
+  ggtitle("CDF log odds ratio TXA")+
+    xlab('Log odds ratio') +
+    ylab('Cumulative probability')
+
+ggplot(los.cdf, aes(x = q, y = loscdf))+
+ geom_line() + 
+ geom_point(size=0.5)+
+ aes(ymin=0)+
+  theme_bw()+
+  ggtitle("CDF length of stay difference")+
+    xlab('LOS difference') +
+    ylab('Cumulative probability')
+
+```
+
+
+## Sensitivity-analysis plots
+
+```{r warning=FALSE, include=F}
+
+
+# Colours across both panels
+param_colours <- c(
+  "length of stay" = "#F8766D",
+  "ln odds ratio txa transfusion" = "#00BA38",
+  "ln odds transfusion" = "#619CFF"
+)
+
+# Parameter labels
+param_labels <- c(
+  "length of stay" = "Length of stay",
+  "ln odds ratio txa transfusion" = "Log odds ratio (TXA)",
+  "ln odds transfusion" = "Baseline log odds of transfusion"
+)
+
+# Common y-axis limits and breaks
+y_limits <- c(-10, 300)
+y_breaks <- seq(0, 300, by = 50)
+
+# Panel A: Length of stay included
+dist1 <- ggplot(
+  SummPOWSA,
+  aes(x = centile, y = NMBwLOS, colour = variable)
+) +
+  geom_line(linewidth = 1) +
+  geom_point(shape = 21, size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_colour_manual(
+    values = param_colours,
+    labels = param_labels,
+    breaks = names(param_colours),
+    limits = names(param_colours),
+    drop = FALSE
+  ) +
+  scale_y_continuous(breaks = y_breaks) +
+  coord_cartesian(ylim = y_limits) +
+  theme_bw() +
+  labs(
+    title = "Length of stay included",
+    x = "Quantile",
+    y = "Incremental net benefit (£)",
+    colour = NULL
+  )
+
+# Panel B: Length of stay excluded
+dist2 <- ggplot(
+  filter(SummPOWSA, variable != "length of stay"),
+  aes(x = centile, y = NMBxLOS, colour = variable)
+) +
+  geom_line(linewidth = 1) +
+  geom_point(shape = 21, size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_colour_manual(
+    values = param_colours,
+    labels = param_labels,
+    breaks = names(param_colours),
+    limits = names(param_colours),
+    drop = FALSE
+  ) +
+  scale_y_continuous(breaks = y_breaks) +
+  coord_cartesian(ylim = y_limits) +
+  theme_bw() +
+  labs(
+    title = "Length of stay excluded",
+    x = "Quantile",
+    y = "Incremental net benefit (£)",
+    colour = NULL
+  )
+
+# Combine LOS included and excluded results
+SummRISK_long <- SummRISK %>%
+  pivot_longer(
+    cols = c(NMBwLOS, NMBxLOS),
+    names_to = "scenario",
+    values_to = "NMB"
+  )
+
+# Label scenarios
+SummRISK_long$scenario <- factor(
+  SummRISK_long$scenario,
+  levels = c("NMBwLOS", "NMBxLOS"),
+  labels = c(
+    "Length of stay included",
+    "Length of stay excluded"
+  )
+)
+
+# Combined baseline transfusion risk plot
+figure2 <- ggplot(
+  SummRISK_long,
+  aes(
+    x = TranfusionRisk * 100,
+    y = NMB,
+    colour = scenario
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  theme_bw() +
+  scale_x_continuous(
+    breaks = seq(0, 10, by = 2)
+  ) +
+  labs(
+    x = "Baseline risk of transfusion (%)",
+    y = "Incremental net benefit (£)",
+    colour = NULL
+  ) +
+  theme(
+    legend.position = "right"
+  )
+
+```
+
+```{r warning=FALSE, include=T}
+
+figure1 <- ggarrange(
+  dist1, dist2,
+  labels = c("A", "B"),
+  ncol = 2,
+  nrow = 1,
+  common.legend = TRUE,
+  legend = "bottom",
+  align = "hv"
+)
+
+figure1
+
+figure2
+
+```
+
+# DVT threshold analysis
+
+```{r warning=FALSE, include=TRUE}
+
+# DVT inputs
+cost_dvt <- 867
+utility_no_dvt <- 0.849
+utility_dvt <- 0.817
+duration_dvt <- 0.5       # 6 months
+
+# QALY loss per additional DVT
+qaly_loss_dvt <- (utility_no_dvt - utility_dvt) * duration_dvt
+
+# NMB loss per additional DVT
+nmb_loss_dvt <- cost_dvt + (qaly_loss_dvt * lambda)
+
+# Calculate the absolute excess DVT risk at which NMB reaches zero
+threshold_with_los <- avg_netben_ii / nmb_loss_dvt
+threshold_without_los <- avg_netben_i / nmb_loss_dvt
+
+# Express thresholds as percentages
+threshold_with_los_pct <- threshold_with_los * 100
+threshold_without_los_pct <- threshold_without_los * 100
+
+# Display threshold values
+threshold_with_los_pct
+threshold_without_los_pct
+
+# Vary absolute excess DVT risk from 0% to 20%
+excess_dvt_risk <- seq(0, 0.20, by = 0.001)
+
+# Calculate NMB at each level of excess DVT risk
+dvt_threshold <- data.frame(
+  excess_dvt_risk = excess_dvt_risk,
+  excess_dvt_risk_pct = excess_dvt_risk * 100,
+  nmb_with_los =
+    avg_netben_ii - (excess_dvt_risk * nmb_loss_dvt),
+  nmb_without_los =
+    avg_netben_i - (excess_dvt_risk * nmb_loss_dvt)
+)
+
+# Reshape data for plotting
+dvt_threshold_long <- dvt_threshold %>%
+  select(excess_dvt_risk_pct, nmb_with_los, nmb_without_los) %>%
+  pivot_longer(
+    cols = c(nmb_with_los, nmb_without_los),
+    names_to = "scenario",
+    values_to = "NMB"
+  )
+
+# Label scenarios
+dvt_threshold_long$scenario <- factor(
+  dvt_threshold_long$scenario,
+  levels = c("nmb_with_los", "nmb_without_los"),
+  labels = c(
+    "Length of stay included",
+    "Length of stay excluded"
+  )
+)
+
+# Plot threshold analysis
+ggplot(
+  dvt_threshold_long,
+  aes(
+    x = excess_dvt_risk_pct,
+    y = NMB,
+    colour = scenario
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = threshold_with_los_pct,
+    linetype = "dotted"
+  ) +
+  geom_vline(
+    xintercept = threshold_without_los_pct,
+    linetype = "dotted"
+  ) +
+  annotate(
+    "text",
+    x = threshold_with_los_pct,
+    y = 5,
+    label = paste0(
+      round(threshold_with_los_pct, 1), "%"
+    ),
+    hjust = -0.1
+  ) +
+  annotate(
+    "text",
+    x = threshold_without_los_pct,
+    y = 5,
+    label = paste0(
+      round(threshold_without_los_pct, 1), "%"
+    ),
+    hjust = -0.1
+  ) +
+  theme_bw() +
+  labs(
+    x = "Absolute excess risk of DVT attributable to TXA (%)",
+    y = "Incremental net benefit (£)",
+    colour = NULL
+  )
+
+```
